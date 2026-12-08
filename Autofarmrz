@@ -8,14 +8,20 @@ local StarterGui = game:GetService("StarterGui")
 local LocalPlayer = Players.LocalPlayer
 local playerGui = LocalPlayer:WaitForChild("PlayerGui")
 
-local GUI_NAME = "RzMergedHubGui"
+local GUI_NAME = "RzUnifiedHubGui"
 local VERDE_FECHADO = Color3.fromRGB(65, 220, 110)
+local CICLO_ESFERA_SEG = 60 * 60 -- 59:30 / 60:00 padrão do radar
 
 local farmAtivo = false
 local rebirthAtivo = false
 local tpEsferaAtivo = false
+local espAtivo = true
 local alertaEsferaAtivo = true
+
+local tempoServer = 0
+local offsetTimer = 0
 local esferasConhecidas = {}
+local espObjetos = {}
 
 local farmToken = 0
 local rebirthToken = 0
@@ -61,6 +67,13 @@ local function notificar(titulo, texto)
 	end)
 end
 
+local function formatarMMSS(seg)
+	seg = math.max(0, math.floor(seg))
+	local m = math.floor(seg / 60)
+	local s = seg % 60
+	return string.format("%02d:%02d", m, s)
+end
+
 local function buscarEsferas()
 	local encontradas = {}
 	local vf = Workspace:FindFirstChild("DragonBallVisuals")
@@ -92,8 +105,84 @@ local function buscarEsferas()
 	return encontradas
 end
 
+local function limparEsp()
+	for obj, tag in pairs(espObjetos) do
+		pcall(function()
+			if tag and tag.Parent then
+				tag:Destroy()
+			end
+		end)
+		espObjetos[obj] = nil
+	end
+end
+
+local function atualizarEsp(listaEsferas)
+	if not espAtivo then
+		limparEsp()
+		return
+	end
+
+	local ativasSet = {}
+	for _, item in ipairs(listaEsferas) do
+		local alvo = item.parte
+		ativasSet[alvo] = true
+		if not espObjetos[alvo] then
+			local bb = Instance.new("BillboardGui")
+			bb.Name = "RzEsferaEsp"
+			bb.Size = UDim2.fromOffset(110, 26)
+			bb.StudsOffset = Vector3.new(0, 3.5, 0)
+			bb.AlwaysOnTop = true
+			bb.Parent = alvo
+
+			local txt = Instance.new("TextLabel")
+			txt.Size = UDim2.fromScale(1, 1)
+			txt.BackgroundColor3 = Color3.fromRGB(15, 16, 22)
+			txt.BackgroundTransparency = 0.25
+			txt.Text = item.nome
+			txt.TextColor3 = Color3.fromRGB(255, 215, 70)
+			txt.Font = Enum.Font.GothamBold
+			txt.TextSize = 12
+			txt.Parent = bb
+			Instance.new("UICorner", txt).CornerRadius = UDim.new(0, 6)
+
+			espObjetos[alvo] = bb
+		end
+	end
+
+	for alvo, bb in pairs(espObjetos) do
+		if not ativasSet[alvo] or not alvo.Parent then
+			pcall(function() bb:Destroy() end)
+			espObjetos[alvo] = nil
+		end
+	end
+end
+
+local function tpParaEsferaMaisProxima()
+	local hrp = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+	if not hrp then return false, "Sem personagem" end
+
+	local lista = buscarEsferas()
+	local maisPerto = nil
+	local menorDist = math.huge
+
+	for _, item in ipairs(lista) do
+		local d = (hrp.Position - item.pos).Magnitude
+		if d < menorDist then
+			menorDist = d
+			maisPerto = item
+		end
+	end
+
+	if maisPerto and maisPerto.parte then
+		hrp.CFrame = maisPerto.parte.CFrame + Vector3.new(0, 3, 0)
+		return true, maisPerto.nome
+	end
+
+	return false, "Nenhuma esfera"
+end
+
 -- ==========================================
--- GUI (CLIQUE NO "Rz" ABRE E FECHA)
+-- GUI ÚNICO RGB (CLIQUE NO "Rz" ABRE/FECHA)
 -- ==========================================
 local screenGui = Instance.new("ScreenGui")
 screenGui.Name = GUI_NAME
@@ -102,8 +191,8 @@ screenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
 screenGui.Parent = playerGui
 
 local mainFrame = Instance.new("Frame")
-mainFrame.Size = UDim2.fromOffset(238, 198)
-mainFrame.Position = UDim2.fromScale(0.03, 0.22)
+mainFrame.Size = UDim2.fromOffset(264, 336)
+mainFrame.Position = UDim2.fromScale(0.03, 0.16)
 mainFrame.BackgroundColor3 = Color3.fromRGB(16, 17, 22)
 mainFrame.BorderSizePixel = 0
 mainFrame.Active = true
@@ -131,16 +220,15 @@ rzLogoBtn.TextSize = 20
 rzLogoBtn.TextXAlignment = Enum.TextXAlignment.Left
 rzLogoBtn.Parent = headerBar
 
-local hubLabel = Instance.new("TextLabel")
-hubLabel.Size = UDim2.new(1, -60, 0, 28)
-hubLabel.Position = UDim2.fromOffset(48, 3)
-hubLabel.BackgroundTransparency = 1
-hubLabel.Text = "HUB"
-hubLabel.TextColor3 = Color3.fromRGB(235, 240, 250)
-hubLabel.Font = Enum.Font.GothamBold
-hubLabel.TextSize = 13
-hubLabel.TextXAlignment = Enum.TextXAlignment.Left
-hubLabel.Parent = headerBar
+local hubTitle = Instance.new("TextLabel")
+hubTitle.Size = UDim2.new(1, -56, 0, 28)
+hubTitle.Position = UDim2.fromOffset(48, 3)
+hubTitle.BackgroundTransparency = 1
+hubTitle.Text = "HUB + RADAR"
+hubTitle.Font = Enum.Font.GothamBold
+hubTitle.TextSize = 12
+hubTitle.TextXAlignment = Enum.TextXAlignment.Left
+hubTitle.Parent = headerBar
 
 -- Botão fechado: só o "Rz" normal verdinho
 local miniBtn = Instance.new("TextButton")
@@ -161,11 +249,11 @@ local miniStroke = Instance.new("UIStroke", miniBtn)
 miniStroke.Thickness = 2
 miniStroke.Color = VERDE_FECHADO
 
-local function criarBotao(texto, yPos)
+local function criarBotao(texto, yPos, altura, bgCor)
 	local btn = Instance.new("TextButton")
-	btn.Size = UDim2.new(1, -20, 0, 35)
+	btn.Size = UDim2.new(1, -20, 0, altura or 32)
 	btn.Position = UDim2.fromOffset(10, yPos)
-	btn.BackgroundColor3 = Color3.fromRGB(145, 42, 46)
+	btn.BackgroundColor3 = bgCor or Color3.fromRGB(145, 42, 46)
 	btn.Text = texto
 	btn.TextColor3 = Color3.fromRGB(255, 255, 255)
 	btn.Font = Enum.Font.GothamBold
@@ -175,28 +263,97 @@ local function criarBotao(texto, yPos)
 	return btn
 end
 
-local farmBtn = criarBotao("Auto Farm: OFF", 42)
-local rebirthBtn = criarBotao("Auto Rebirth: OFF", 82)
-local esferaBtn = criarBotao("TP Esfera: OFF", 122)
+local farmBtn = criarBotao("Auto Farm: OFF", 42, 32, Color3.fromRGB(145, 42, 46))
+local rebirthBtn = criarBotao("Auto Rebirth: OFF", 79, 32, Color3.fromRGB(145, 42, 46))
 
-local statusBar = Instance.new("TextLabel")
-statusBar.Size = UDim2.new(1, -20, 0, 26)
-statusBar.Position = UDim2.fromOffset(10, 164)
-statusBar.BackgroundColor3 = Color3.fromRGB(24, 26, 34)
-statusBar.Text = "Alerta Esfera: ON"
-statusBar.TextColor3 = Color3.fromRGB(120, 235, 155)
-statusBar.Font = Enum.Font.GothamBold
-statusBar.TextSize = 11
-statusBar.Parent = mainFrame
-Instance.new("UICorner", statusBar).CornerRadius = UDim.new(0, 7)
+local radarBox = Instance.new("Frame")
+radarBox.Size = UDim2.new(1, -20, 0, 172)
+radarBox.Position = UDim2.fromOffset(10, 118)
+radarBox.BackgroundColor3 = Color3.fromRGB(22, 24, 32)
+radarBox.BorderSizePixel = 0
+radarBox.Parent = mainFrame
+Instance.new("UICorner", radarBox).CornerRadius = UDim.new(0, 9)
 
--- RGB só quando o menu principal estiver aberto
-RunService.RenderStepped:Connect(function()
+local radarStroke = Instance.new("UIStroke", radarBox)
+radarStroke.Thickness = 1.5
+
+local function criarInfoLabel(texto, yPos, negrito)
+	local lbl = Instance.new("TextLabel")
+	lbl.Size = UDim2.new(1, -16, 0, 17)
+	lbl.Position = UDim2.fromOffset(8, yPos)
+	lbl.BackgroundTransparency = 1
+	lbl.Text = texto
+	lbl.TextColor3 = Color3.fromRGB(230, 235, 245)
+	lbl.Font = negrito and Enum.Font.GothamBold or Enum.Font.Gotham
+	lbl.TextSize = 11
+	lbl.TextXAlignment = Enum.TextXAlignment.Left
+	lbl.Parent = radarBox
+	return lbl
+end
+
+local proxEsferaLbl = criarInfoLabel("Próxima esfera: 59:30", 6, true)
+local tempoServerLbl = criarInfoLabel("Tempo no server: 00:00", 23, false)
+local detectadasLbl = criarInfoLabel("Detectadas: 0 / 7", 40, true)
+local maisProximaLbl = criarInfoLabel("Mais próxima: nenhuma", 57, false)
+
+local tpProximaBtn = Instance.new("TextButton")
+tpProximaBtn.Size = UDim2.new(1, -16, 0, 28)
+tpProximaBtn.Position = UDim2.fromOffset(8, 78)
+tpProximaBtn.BackgroundColor3 = Color3.fromRGB(215, 150, 25)
+tpProximaBtn.Text = "⚡ TP Mais Próxima"
+tpProximaBtn.TextColor3 = Color3.fromRGB(20, 20, 20)
+tpProximaBtn.Font = Enum.Font.GothamBold
+tpProximaBtn.TextSize = 11
+tpProximaBtn.Parent = radarBox
+Instance.new("UICorner", tpProximaBtn).CornerRadius = UDim.new(0, 7)
+
+local espBtn = Instance.new("TextButton")
+espBtn.Size = UDim2.new(0.46, -6, 0, 26)
+espBtn.Position = UDim2.fromOffset(8, 112)
+espBtn.BackgroundColor3 = Color3.fromRGB(42, 138, 72)
+espBtn.Text = "ESP: ON"
+espBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+espBtn.Font = Enum.Font.GothamBold
+espBtn.TextSize = 11
+espBtn.Parent = radarBox
+Instance.new("UICorner", espBtn).CornerRadius = UDim.new(0, 7)
+
+local menos5mBtn = Instance.new("TextButton")
+menos5mBtn.Size = UDim2.new(0.24, -4, 0, 26)
+menos5mBtn.Position = UDim2.new(0.46, 2, 0, 112)
+menos5mBtn.BackgroundColor3 = Color3.fromRGB(44, 48, 62)
+menos5mBtn.Text = "-5m"
+menos5mBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+menos5mBtn.Font = Enum.Font.GothamBold
+menos5mBtn.TextSize = 11
+menos5mBtn.Parent = radarBox
+Instance.new("UICorner", menos5mBtn).CornerRadius = UDim.new(0, 7)
+
+local resetBtn = Instance.new("TextButton")
+resetBtn.Size = UDim2.new(0.28, -4, 0, 26)
+resetBtn.Position = UDim2.new(0.70, 2, 0, 112)
+resetBtn.BackgroundColor3 = Color3.fromRGB(44, 48, 62)
+resetBtn.Text = "Reset"
+resetBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+resetBtn.Font = Enum.Font.GothamBold
+resetBtn.TextSize = 11
+resetBtn.Parent = radarBox
+Instance.new("UICorner", resetBtn).CornerRadius = UDim.new(0, 7)
+
+local estadoRadarLbl = criarInfoLabel("Estado: alerta de esfera ON", 144, false)
+
+local tpLoopBtn = criarBotao("TP Esfera Auto: OFF", 296, 30, Color3.fromRGB(145, 42, 46))
+
+-- RGB completo quando o hub está aberto
+RunService.RenderStepped:Connect(function(dt)
+	tempoServer += dt
 	if not mainFrame.Visible then return end
 	pcall(function()
 		local corRgb = Color3.fromHSV((tick() * 0.25) % 1, 0.9, 1)
 		rzLogoBtn.TextColor3 = corRgb
+		hubTitle.TextColor3 = corRgb
 		mainStroke.Color = corRgb
+		radarStroke.Color = corRgb
 	end)
 end)
 
@@ -221,31 +378,90 @@ rzLogoBtn.MouseButton1Click:Connect(fecharHub)
 miniBtn.MouseButton1Click:Connect(abrirHub)
 
 -- ==========================================
--- ALERTA AUTOMÁTICO DE ESFERA (LIGADO)
+-- RADAR + ALERTA AUTOMÁTICO DE ESFERA
 -- ==========================================
+menos5mBtn.MouseButton1Click:Connect(function()
+	offsetTimer += 300
+	notificar("Radar", "Timer adiantado em -5m")
+end)
+
+resetBtn.MouseButton1Click:Connect(function()
+	offsetTimer = -tempoServer
+	notificar("Radar", "Timer resetado")
+end)
+
+espBtn.MouseButton1Click:Connect(function()
+	espAtivo = not espAtivo
+	if espAtivo then
+		espBtn.Text = "ESP: ON"
+		espBtn.BackgroundColor3 = Color3.fromRGB(42, 138, 72)
+		atualizarEsp(buscarEsferas())
+	else
+		espBtn.Text = "ESP: OFF"
+		espBtn.BackgroundColor3 = Color3.fromRGB(145, 42, 46)
+		limparEsp()
+	end
+end)
+
+tpProximaBtn.MouseButton1Click:Connect(function()
+	local ok, nome = tpParaEsferaMaisProxima()
+	if ok then
+		estadoRadarLbl.Text = "Estado: TP -> " .. nome
+	else
+		estadoRadarLbl.Text = "Estado: nenhuma esfera no mapa"
+	end
+end)
+
 task.spawn(function()
 	while alertaEsferaAtivo do
 		pcall(function()
+			local tempoEfetivo = math.max(0, tempoServer + offsetTimer)
+			local restante = CICLO_ESFERA_SEG - (tempoEfetivo % CICLO_ESFERA_SEG)
+			proxEsferaLbl.Text = "Próxima esfera: " .. formatarMMSS(restante)
+			tempoServerLbl.Text = "Tempo no server: " .. formatarMMSS(tempoServer)
+
 			local atuais = buscarEsferas()
+			detectadasLbl.Text = string.format("Detectadas: %d / 7", math.min(7, #atuais))
+
+			local hrp = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+			local maisPertoNome = "nenhuma"
+			local menorDist = math.huge
+
 			local mapaAtual = {}
 			for _, item in ipairs(atuais) do
+				if hrp then
+					local d = (hrp.Position - item.pos).Magnitude
+					if d < menorDist then
+						menorDist = d
+						maisPertoNome = string.format("%s (%.0fm)", item.nome, d)
+					end
+				elseif maisPertoNome == "nenhuma" then
+					maisPertoNome = item.nome
+				end
+
 				local chave = item.nome .. "_" .. tostring(math.floor(item.pos.X)) .. "_" .. tostring(math.floor(item.pos.Z))
 				mapaAtual[chave] = true
 				if not esferasConhecidas[chave] then
 					esferasConhecidas[chave] = true
 					notificar("Esfera encontrada!", "Detectada: " .. item.nome)
-					if mainFrame.Visible and not tpEsferaAtivo then
-						statusBar.Text = "Esfera: " .. item.nome
-					end
+					estadoRadarLbl.Text = "Estado: esfera " .. item.nome .. "!"
 				end
 			end
+
 			for chave in pairs(esferasConhecidas) do
 				if not mapaAtual[chave] then
 					esferasConhecidas[chave] = nil
 				end
 			end
+
+			maisProximaLbl.Text = "Mais próxima: " .. maisPertoNome
+			if #atuais == 0 and not tpEsferaAtivo then
+				estadoRadarLbl.Text = "Estado: nenhuma esfera no mapa"
+			end
+
+			atualizarEsp(atuais)
 		end)
-		task.wait(1.5)
+		task.wait(1)
 	end
 end)
 
@@ -260,7 +476,6 @@ farmBtn.MouseButton1Click:Connect(function()
 	if farmAtivo then
 		farmBtn.Text = "Auto Farm: ON"
 		farmBtn.BackgroundColor3 = Color3.fromRGB(42, 138, 72)
-		statusBar.Text = "Auto Farm: ON | Alerta Esfera: ON"
 		notificar("Rz HUB", "Auto Farm ativado")
 
 		task.spawn(function()
@@ -289,7 +504,6 @@ farmBtn.MouseButton1Click:Connect(function()
 	else
 		farmBtn.Text = "Auto Farm: OFF"
 		farmBtn.BackgroundColor3 = Color3.fromRGB(145, 42, 46)
-		statusBar.Text = "Alerta Esfera: ON"
 	end
 end)
 
@@ -304,7 +518,6 @@ rebirthBtn.MouseButton1Click:Connect(function()
 	if rebirthAtivo then
 		rebirthBtn.Text = "Auto Rebirth: ON"
 		rebirthBtn.BackgroundColor3 = Color3.fromRGB(42, 138, 72)
-		statusBar.Text = "Auto Rebirth: ON | Alerta Esfera: ON"
 		notificar("Rz HUB", "Auto Rebirth ativado")
 
 		task.spawn(function()
@@ -322,51 +535,35 @@ rebirthBtn.MouseButton1Click:Connect(function()
 	else
 		rebirthBtn.Text = "Auto Rebirth: OFF"
 		rebirthBtn.BackgroundColor3 = Color3.fromRGB(145, 42, 46)
-		statusBar.Text = "Alerta Esfera: ON"
 	end
 end)
 
 -- ==========================================
--- TP ESFERAS
+-- TP ESFERA AUTOMÁTICO
 -- ==========================================
-esferaBtn.MouseButton1Click:Connect(function()
+tpLoopBtn.MouseButton1Click:Connect(function()
 	tpEsferaAtivo = not tpEsferaAtivo
 	esferaToken += 1
 	local tk = esferaToken
 
 	if tpEsferaAtivo then
-		esferaBtn.Text = "TP Esfera: ON"
-		esferaBtn.BackgroundColor3 = Color3.fromRGB(42, 138, 72)
-		statusBar.Text = "TP Esfera: ON | Alerta: ON"
-		notificar("Rz HUB", "TP de esferas ativado")
+		tpLoopBtn.Text = "TP Esfera Auto: ON"
+		tpLoopBtn.BackgroundColor3 = Color3.fromRGB(42, 138, 72)
+		notificar("Rz HUB", "TP automático de esferas ligado")
 
 		task.spawn(function()
 			while tpEsferaAtivo and tk == esferaToken do
 				pcall(function()
-					local hrp = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
-					if hrp then
-						local lista = buscarEsferas()
-						local maisPerto = nil
-						local menorDist = math.huge
-						for _, item in ipairs(lista) do
-							local d = (hrp.Position - item.pos).Magnitude
-							if d < menorDist then
-								menorDist = d
-								maisPerto = item
-							end
-						end
-						if maisPerto and maisPerto.parte then
-							hrp.CFrame = maisPerto.parte.CFrame + Vector3.new(0, 3, 0)
-							statusBar.Text = "Indo -> " .. maisPerto.nome
-						end
+					local ok, nome = tpParaEsferaMaisProxima()
+					if ok then
+						estadoRadarLbl.Text = "Estado: indo -> " .. nome
 					end
 				end)
-				task.wait(0.3)
+				task.wait(0.35)
 			end
 		end)
 	else
-		esferaBtn.Text = "TP Esfera: OFF"
-		esferaBtn.BackgroundColor3 = Color3.fromRGB(145, 42, 46)
-		statusBar.Text = "Alerta Esfera: ON"
+		tpLoopBtn.Text = "TP Esfera Auto: OFF"
+		tpLoopBtn.BackgroundColor3 = Color3.fromRGB(145, 42, 46)
 	end
 end)
