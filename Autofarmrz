@@ -1,1 +1,1177 @@
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local Workspace = game:GetService("Workspace")
+local RunService = game:GetService("RunService")
+local CoreGui = game:GetService("CoreGui")
+local StarterGui = game:GetService("StarterGui")
 
+local LocalPlayer = Players.LocalPlayer
+local playerGui = LocalPlayer:WaitForChild("PlayerGui")
+
+local GUI_NAME = "RzTabbedHubGui"
+local ESP_FOLDER_NAME = "RzEsferaEspFolder"
+local VERDE_FECHADO = Color3.fromRGB(65, 220, 110)
+local CICLO_ESFERA_SEG = 60 * 60
+
+-- ==========================================
+-- [AJUSTAR SKILLS / BOSSES / PRÉ-BOSS]
+-- ==========================================
+local NOME_FORMA_SSJ2 = "SSJ2"
+local NOME_SKILL_BIGBANG = "BigBangAttack" -- Ex.: "BigBangAttack", "Big Bang"
+local NOME_SKILL_KIBLAST = "KiBlast" -- Ex.: "KiBlast", "Ki Blast"
+local COOLDOWN_BIGBANG = 0.75
+local COOLDOWN_KIBLAST = 0.25
+local TEMPO_PRE_BOSS_SEG = 3.0
+local ORDEM_ALL_BOSSES = { "GokuBoss", "VegetaBoss", "BrolyBoss", "FriezaBoss" }
+
+local farmAtivo = false
+local rebirthAtivo = false
+local tpEsferaAtivo = false
+local autoBigBangAtivo = false
+local autoKiBlastAtivo = false
+local autoBossAtivo = false
+local autoAllBossesAtivo = false
+local preBossAtivo = false
+local espAtivo = true
+local alertaEsferaAtivo = true
+
+local tempoServer = 0
+local offsetTimer = 0
+local esferasConhecidas = {}
+local espTags = {}
+
+local farmToken = 0
+local rebirthToken = 0
+local esferaToken = 0
+local bigBangToken = 0
+local kiBlastToken = 0
+local autoBossToken = 0
+local allBossesToken = 0
+local preBossToken = 0
+
+local bloqueioTpPorMorteAte = 0
+local ultimoCharacterVisto = nil
+estavaMortoAntes = false
+
+local function getGuiParent()
+	local ok, res = pcall(function()
+		return gethui and gethui()
+	end)
+	if ok and res then return res end
+	local okCore, core = pcall(function() return CoreGui end)
+	if okCore and core then return core end
+	return playerGui
+end
+
+local guiRoot = getGuiParent()
+
+local function findValue(name)
+	for _, v in ipairs(LocalPlayer:GetDescendants()) do
+		if v.Name == name and v:IsA("ValueBase") then
+			return v
+		end
+	end
+	return nil
+end
+
+local energyVal = findValue("Energy")
+local maxEnergyVal = findValue("MaxEnergy")
+local auraVal = findValue("Aura")
+local rebirthCostVal = findValue("NextRebirthCost")
+
+local function num(v)
+	return v and tonumber(v.Value) or 0
+end
+
+local systemFolder = ReplicatedStorage:WaitForChild("System", 5)
+local farmEnergy = systemFolder and systemFolder:FindFirstChild("FarmEnergy")
+local farmAura = systemFolder and systemFolder:FindFirstChild("FarmAura")
+local rebirthRemote = systemFolder and systemFolder:FindFirstChild("Rebirth")
+
+local function acharRemoteSkill()
+	if not systemFolder then return nil end
+	for _, nome in ipairs({ "UseSkill", "Skill", "Attack", "CastSkill", "BigBangAttack", "KiBlast" }) do
+		local r = systemFolder:FindFirstChild(nome)
+		if r then return r end
+	end
+	for _, d in ipairs(ReplicatedStorage:GetDescendants()) do
+		if d:IsA("RemoteEvent") or d:IsA("RemoteFunction") then
+			local l = string.lower(d.Name)
+			if string.find(l, "skill", 1, true) or string.find(l, "attack", 1, true) or string.find(l, "blast", 1, true) or string.find(l, "bigbang", 1, true) then
+				return d
+			end
+		end
+	end
+	return nil
+end
+
+local function acharRemoteTransform()
+	if not systemFolder then return nil end
+	for _, nome in ipairs({ "Transform", "Transformation", "Form", "ToggleForm" }) do
+		local r = systemFolder:FindFirstChild(nome)
+		if r then return r end
+	end
+	for _, d in ipairs(ReplicatedStorage:GetDescendants()) do
+		if d:IsA("RemoteEvent") or d:IsA("RemoteFunction") then
+			local l = string.lower(d.Name)
+			if string.find(l, "transform", 1, true) or string.find(l, "form", 1, true) then
+				return d
+			end
+		end
+	end
+	return nil
+end
+
+local skillRemote = acharRemoteSkill()
+local transformRemote = acharRemoteTransform()
+
+pcall(function()
+	for _, parent in ipairs({ playerGui, CoreGui, guiRoot }) do
+		if parent then
+			local oldGui = parent:FindFirstChild(GUI_NAME)
+			if oldGui then oldGui:Destroy() end
+			local oldEsp = parent:FindFirstChild(ESP_FOLDER_NAME)
+			if oldEsp then oldEsp:Destroy() end
+		end
+	end
+end)
+
+local espContainer = Instance.new("Folder")
+espContainer.Name = ESP_FOLDER_NAME
+espContainer.Parent = guiRoot
+
+local function notificarEsfera(titulo, texto)
+	print("[Rz Radar] " .. tostring(titulo) .. " - " .. tostring(texto))
+	pcall(function()
+		StarterGui:SetCore("SendNotification", {
+			Title = titulo,
+			Text = texto,
+			Duration = 6
+		})
+	end)
+end
+
+local function formatarMMSS(seg)
+	seg = math.max(0, math.floor(seg))
+	local m = math.floor(seg / 60)
+	local s = seg % 60
+	return string.format("%02d:%02d", m, s)
+end
+
+local function getBossModelEParte(nomeBoss)
+	local world = Workspace:FindFirstChild("World")
+	local obj = (world and world:FindFirstChild(nomeBoss, true)) or Workspace:FindFirstChild(nomeBoss, true)
+	if not obj then return nil, nil, nil end
+
+	local modelo = obj:IsA("Model") and obj or obj:FindFirstAncestorOfClass("Model")
+	local hum = modelo and modelo:FindFirstChildOfClass("Humanoid")
+	if hum and hum.Health <= 0 then
+		return nil, nil, hum
+	end
+
+	local parte = nil
+	if obj:IsA("BasePart") then
+		parte = obj
+	elseif obj:IsA("Model") then
+		parte = obj:FindFirstChild("HumanoidRootPart") or obj.PrimaryPart or obj:FindFirstChildWhichIsA("BasePart", true)
+	else
+		parte = obj:FindFirstChildWhichIsA("BasePart", true)
+	end
+
+	if not parte or not parte.Parent then
+		return nil, nil, hum
+	end
+
+	return modelo, parte, hum
+end
+
+local function acharAlvoBossAtual()
+	for _, nome in ipairs({ "FriezaBoss", "GokuBoss", "VegetaBoss", "BrolyBoss" }) do
+		local _, parte = getBossModelEParte(nome)
+		if parte then
+			return parte, nome
+		end
+	end
+	return nil, nil
+end
+
+local function tpParaBoss(nomeBoss, statusLabel)
+	local hrp = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+	if not hrp then
+		if statusLabel then statusLabel.Text = "Estado: sem personagem" end
+		return false
+	end
+
+	local _, parteBoss = getBossModelEParte(nomeBoss)
+	if parteBoss then
+		pcall(function()
+			hrp.CFrame = parteBoss.CFrame * CFrame.new(0, 2, 12)
+			hrp.AssemblyLinearVelocity = Vector3.zero
+			hrp.AssemblyAngularVelocity = Vector3.zero
+		end)
+		if statusLabel then
+			statusLabel.Text = "Estado: TP -> " .. nomeBoss
+			statusLabel.TextColor3 = Color3.fromRGB(120, 235, 155)
+		end
+		return true
+	else
+		if statusLabel then
+			statusLabel.Text = "Estado: " .. nomeBoss .. " não encontrado / morto"
+			statusLabel.TextColor3 = Color3.fromRGB(255, 130, 130)
+		end
+		return false
+	end
+end
+
+local function estaEmSSJ2(char)
+	if not char then return false end
+	local attr = char:GetAttribute("Form") or char:GetAttribute("Transformation") or LocalPlayer:GetAttribute("Form")
+	if typeof(attr) == "string" and string.upper(attr) == string.upper(NOME_FORMA_SSJ2) then
+		return true
+	end
+	local val = char:FindFirstChild("Form") or char:FindFirstChild("Transformation") or LocalPlayer:FindFirstChild("Form")
+	if val and val:IsA("ValueBase") and string.upper(tostring(val.Value)) == string.upper(NOME_FORMA_SSJ2) then
+		return true
+	end
+	return false
+end
+
+local function tentarGarantirSSJ2(char)
+	if estaEmSSJ2(char) then return true end
+	if transformRemote then
+		pcall(function()
+			if transformRemote:IsA("RemoteEvent") then
+				transformRemote:FireServer(NOME_FORMA_SSJ2)
+			elseif transformRemote:IsA("RemoteFunction") then
+				transformRemote:InvokeServer(NOME_FORMA_SSJ2)
+			end
+		end)
+	end
+	return estaEmSSJ2(char)
+end
+
+local function dispararSkill(nomeSkill, hrp, bossParte)
+	local alvoPos = bossParte.Position
+	pcall(function()
+		hrp.CFrame = CFrame.lookAt(hrp.Position, Vector3.new(alvoPos.X, hrp.Position.Y, alvoPos.Z))
+	end)
+
+	if skillRemote then
+		pcall(function()
+			if skillRemote:IsA("RemoteEvent") then
+				skillRemote:FireServer(nomeSkill, alvoPos)
+			elseif skillRemote:IsA("RemoteFunction") then
+				skillRemote:InvokeServer(nomeSkill, alvoPos)
+			end
+		end)
+	end
+end
+
+local function checarPerigoProximo(hrp)
+	local pastaAtaques = Workspace:FindFirstChild("Attacks") or Workspace:FindFirstChild("Effects")
+	if not pastaAtaques then return nil end
+
+	for _, desc in ipairs(pastaAtaques:GetDescendants()) do
+		if desc:IsA("BasePart") and desc.Transparency < 0.95 then
+			local dist = (desc.Position - hrp.Position).Magnitude
+			if dist <= 18 then
+				return desc.Position
+			end
+		end
+	end
+	return nil
+end
+
+local function posicionarAutoBoss(hrp, bossParte, relogio)
+	local perigoPos = checarPerigoProximo(hrp)
+	local bossPos = bossParte.Position
+	local flatLook = Vector3.new(bossParte.CFrame.LookVector.X, 0, bossParte.CFrame.LookVector.Z)
+	if flatLook.Magnitude < 0.01 then
+		flatLook = Vector3.new(0, 0, 1)
+	else
+		flatLook = flatLook.Unit
+	end
+
+	local lado = ((math.floor(relogio / 2.5) % 2) == 0) and 1 or -1
+	local rightVec = Vector3.new(-flatLook.Z, 0, flatLook.X) * lado
+	local destino = bossPos - (flatLook * 14) + (rightVec * 10) + Vector3.new(0, 2, 0)
+
+	if perigoPos then
+		local fugir = Vector3.new(hrp.Position.X - perigoPos.X, 0, hrp.Position.Z - perigoPos.Z)
+		if fugir.Magnitude > 0.01 then
+			destino = hrp.Position + (fugir.Unit * 22) + Vector3.new(0, 4, 0)
+		end
+	end
+
+	pcall(function()
+		hrp.CFrame = CFrame.lookAt(destino, Vector3.new(bossPos.X, destino.Y, bossPos.Z))
+		hrp.AssemblyLinearVelocity = Vector3.zero
+		hrp.AssemblyAngularVelocity = Vector3.zero
+	end)
+end
+
+local function buscarEsferas()
+	local encontradas = {}
+	local vf = Workspace:FindFirstChild("DragonBallVisuals")
+	local raiz = vf or Workspace
+
+	for _, obj in ipairs(raiz:GetDescendants()) do
+		local nomeLower = string.lower(obj.Name)
+		local ehEsfera = nomeLower:match("^ball[1-7]$") or nomeLower:match("^ball%d$") or string.find(nomeLower, "dragonball", 1, true)
+		if ehEsfera then
+			local parte = nil
+			if obj:IsA("BasePart") then
+				parte = obj
+			elseif obj:IsA("Model") then
+				parte = obj.PrimaryPart or obj:FindFirstChildWhichIsA("BasePart", true)
+			end
+			if parte then
+				local ok, pos = pcall(function() return parte.Position end)
+				if ok and pos and pos.Magnitude > 0 then
+					table.insert(encontradas, {
+						nome = obj.Name,
+						parte = parte,
+						pos = pos
+					})
+				end
+			end
+		end
+	end
+
+	return encontradas
+end
+
+local function limparEsp()
+	for parte, bb in pairs(espTags) do
+		pcall(function()
+			if bb then bb:Destroy() end
+		end)
+		espTags[parte] = nil
+	end
+	pcall(function()
+		espContainer:ClearAllChildren()
+	end)
+end
+
+local function atualizarEsp(listaEsferas)
+	if not espAtivo then
+		limparEsp()
+		return
+	end
+
+	local hrp = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+	local ativasSet = {}
+
+	for _, item in ipairs(listaEsferas) do
+		local parte = item.parte
+		if parte and parte.Parent then
+			ativasSet[parte] = true
+			local bb = espTags[parte]
+
+			if not bb or not bb.Parent then
+				bb = Instance.new("BillboardGui")
+				bb.Name = "RzBallBillboard"
+				bb.Adornee = parte
+				bb.Size = UDim2.fromOffset(130, 34)
+				bb.StudsOffset = Vector3.new(0, 4, 0)
+				bb.AlwaysOnTop = true
+				bb.MaxDistance = math.huge
+				bb.Parent = espContainer
+
+				local lbl = Instance.new("TextLabel")
+				lbl.Name = "TagLabel"
+				lbl.Size = UDim2.fromScale(1, 1)
+				lbl.BackgroundColor3 = Color3.fromRGB(15, 16, 22)
+				lbl.BackgroundTransparency = 0.15
+				lbl.TextColor3 = Color3.fromRGB(255, 220, 75)
+				lbl.Font = Enum.Font.GothamBold
+				lbl.TextSize = 12
+				lbl.Parent = bb
+				Instance.new("UICorner", lbl).CornerRadius = UDim.new(0, 6)
+
+				local stroke = Instance.new("UIStroke", lbl)
+				stroke.Thickness = 1.5
+				stroke.Color = Color3.fromRGB(255, 220, 75)
+
+				espTags[parte] = bb
+			end
+
+			local lbl = bb:FindFirstChild("TagLabel")
+			if lbl then
+				if hrp then
+					local dist = (hrp.Position - item.pos).Magnitude
+					lbl.Text = string.format("%s [%.0fm]", item.nome, dist)
+				else
+					lbl.Text = item.nome
+				end
+			end
+		end
+	end
+
+	for parte, bb in pairs(espTags) do
+		if not ativasSet[parte] or not parte.Parent then
+			pcall(function() bb:Destroy() end)
+			espTags[parte] = nil
+		end
+	end
+end
+
+local function tpParaEsferaMaisProxima()
+	local hrp = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+	if not hrp then return false, "Sem personagem" end
+
+	local lista = buscarEsferas()
+	local maisPerto = nil
+	local menorDist = math.huge
+
+	for _, item in ipairs(lista) do
+		local d = (hrp.Position - item.pos).Magnitude
+		if d < menorDist then
+			menorDist = d
+			maisPerto = item
+		end
+	end
+
+	if maisPerto and maisPerto.parte then
+		hrp.CFrame = maisPerto.parte.CFrame + Vector3.new(0, 3, 0)
+		return true, maisPerto.nome
+	end
+
+	return false, "Nenhuma esfera"
+end
+
+-- ==========================================
+-- GUI ÚNICO COM ABAS (FARM / DRAGON BALL / BOSSES)
+-- ==========================================
+local screenGui = Instance.new("ScreenGui")
+screenGui.Name = GUI_NAME
+screenGui.ResetOnSpawn = false
+screenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+screenGui.Parent = guiRoot
+
+local mainFrame = Instance.new("Frame")
+mainFrame.Size = UDim2.fromOffset(272, 344)
+mainFrame.Position = UDim2.fromScale(0.03, 0.14)
+mainFrame.BackgroundColor3 = Color3.fromRGB(16, 17, 22)
+mainFrame.BorderSizePixel = 0
+mainFrame.Active = true
+mainFrame.Draggable = true
+mainFrame.Parent = screenGui
+Instance.new("UICorner", mainFrame).CornerRadius = UDim.new(0, 12)
+
+local mainStroke = Instance.new("UIStroke", mainFrame)
+mainStroke.Thickness = 2
+
+local rzLogoBtn = Instance.new("TextButton")
+rzLogoBtn.Size = UDim2.fromOffset(42, 28)
+rzLogoBtn.Position = UDim2.fromOffset(10, 6)
+rzLogoBtn.BackgroundTransparency = 1
+rzLogoBtn.Text = "Rz"
+rzLogoBtn.Font = Enum.Font.GothamBlack
+rzLogoBtn.TextSize = 20
+rzLogoBtn.TextXAlignment = Enum.TextXAlignment.Left
+rzLogoBtn.Parent = mainFrame
+
+local hubTitle = Instance.new("TextLabel")
+hubTitle.Size = UDim2.new(1, -60, 0, 28)
+hubTitle.Position = UDim2.fromOffset(52, 6)
+hubTitle.BackgroundTransparency = 1
+hubTitle.Text = "Rz HUB"
+hubTitle.Font = Enum.Font.GothamBold
+hubTitle.TextSize = 13
+hubTitle.TextXAlignment = Enum.TextXAlignment.Left
+hubTitle.Parent = mainFrame
+
+local miniBtn = Instance.new("TextButton")
+miniBtn.Size = UDim2.fromOffset(48, 48)
+miniBtn.Position = mainFrame.Position
+miniBtn.BackgroundColor3 = Color3.fromRGB(16, 17, 22)
+miniBtn.Text = "Rz"
+miniBtn.TextColor3 = VERDE_FECHADO
+miniBtn.Font = Enum.Font.GothamBlack
+miniBtn.TextSize = 21
+miniBtn.Visible = false
+miniBtn.Active = true
+miniBtn.Draggable = true
+miniBtn.Parent = screenGui
+Instance.new("UICorner", miniBtn).CornerRadius = UDim.new(0, 14)
+
+local miniStroke = Instance.new("UIStroke", miniBtn)
+miniStroke.Thickness = 2
+miniStroke.Color = VERDE_FECHADO
+
+local tabBar = Instance.new("Frame")
+tabBar.Size = UDim2.new(1, -20, 0, 28)
+tabBar.Position = UDim2.fromOffset(10, 38)
+tabBar.BackgroundTransparency = 1
+tabBar.Parent = mainFrame
+
+local function criarAbaBtn(texto, xScale, xOffset, wScale, wOffset)
+	local b = Instance.new("TextButton")
+	b.Size = UDim2.new(wScale, wOffset, 1, 0)
+	b.Position = UDim2.new(xScale, xOffset, 0, 0)
+	b.BackgroundColor3 = Color3.fromRGB(32, 35, 46)
+	b.Text = texto
+	b.TextColor3 = Color3.fromRGB(220, 225, 238)
+	b.Font = Enum.Font.GothamBold
+	b.TextSize = 11
+	b.Parent = tabBar
+	Instance.new("UICorner", b).CornerRadius = UDim.new(0, 7)
+	return b
+end
+
+local farmTabBtn = criarAbaBtn("Farm", 0, 0, 0.28, -4)
+local dbTabBtn = criarAbaBtn("Dragon Ball", 0.28, 2, 0.42, -4)
+local bossTabBtn = criarAbaBtn("Bosses", 0.70, 2, 0.30, -2)
+
+local function criarConteudoAba(visivel)
+	local f = Instance.new("Frame")
+	f.Size = UDim2.new(1, -20, 1, -76)
+	f.Position = UDim2.fromOffset(10, 72)
+	f.BackgroundTransparency = 1
+	f.Visible = visivel
+	f.Parent = mainFrame
+	return f
+end
+
+local farmPage = criarConteudoAba(true)
+local dbPage = criarConteudoAba(false)
+local bossPage = criarConteudoAba(false)
+
+local function criarBotao(pai, texto, yPos, altura, bgCor)
+	local btn = Instance.new("TextButton")
+	btn.Size = UDim2.new(1, 0, 0, altura or 34)
+	btn.Position = UDim2.fromOffset(0, yPos)
+	btn.BackgroundColor3 = bgCor or Color3.fromRGB(145, 42, 46)
+	btn.Text = texto
+	btn.TextColor3 = Color3.fromRGB(255, 255, 255)
+	btn.Font = Enum.Font.GothamBold
+	btn.TextSize = 12
+	btn.Parent = pai
+	Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 8)
+	return btn
+end
+
+-- ==========================================
+-- ABA 1: FARM
+-- ==========================================
+local farmBtn = criarBotao(farmPage, "Auto Farm: OFF", 6, 38, Color3.fromRGB(145, 42, 46))
+local rebirthBtn = criarBotao(farmPage, "Auto Rebirth: OFF", 52, 38, Color3.fromRGB(145, 42, 46))
+
+local farmInfoLbl = Instance.new("TextLabel")
+farmInfoLbl.Size = UDim2.new(1, 0, 0, 24)
+farmInfoLbl.Position = UDim2.fromOffset(0, 100)
+farmInfoLbl.BackgroundTransparency = 1
+farmInfoLbl.Text = "Alerta de esfera: ATIVADO"
+farmInfoLbl.TextColor3 = Color3.fromRGB(120, 235, 155)
+farmInfoLbl.Font = Enum.Font.GothamBold
+farmInfoLbl.TextSize = 11
+farmInfoLbl.TextXAlignment = Enum.TextXAlignment.Left
+farmInfoLbl.Parent = farmPage
+
+-- ==========================================
+-- ABA 2: DRAGON BALL
+-- ==========================================
+local function criarRadarLabel(texto, yPos, negrito)
+	local lbl = Instance.new("TextLabel")
+	lbl.Size = UDim2.new(1, 0, 0, 16)
+	lbl.Position = UDim2.fromOffset(0, yPos)
+	lbl.BackgroundTransparency = 1
+	lbl.Text = texto
+	lbl.TextColor3 = Color3.fromRGB(230, 235, 245)
+	lbl.Font = negrito and Enum.Font.GothamBold or Enum.Font.Gotham
+	lbl.TextSize = 11
+	lbl.TextXAlignment = Enum.TextXAlignment.Left
+	lbl.Parent = dbPage
+	return lbl
+end
+
+local proxEsferaLbl = criarRadarLabel("Próxima esfera: 59:30", 0, true)
+local tempoServerLbl = criarRadarLabel("Tempo no server: 00:00", 16, false)
+local detectadasLbl = criarRadarLabel("Detectadas: 0 / 7", 32, true)
+local maisProximaLbl = criarRadarLabel("Mais próxima: nenhuma", 48, false)
+
+local tpProximaBtn = criarBotao(dbPage, "⚡ TP Mais Próxima", 68, 26, Color3.fromRGB(215, 150, 25))
+tpProximaBtn.TextColor3 = Color3.fromRGB(20, 20, 20)
+tpProximaBtn.TextSize = 11
+
+local espBtn = Instance.new("TextButton")
+espBtn.Size = UDim2.new(0.46, -4, 0, 24)
+espBtn.Position = UDim2.fromOffset(0, 99)
+espBtn.BackgroundColor3 = Color3.fromRGB(42, 138, 72)
+espBtn.Text = "ESP: ON"
+espBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+espBtn.Font = Enum.Font.GothamBold
+espBtn.TextSize = 11
+espBtn.Parent = dbPage
+Instance.new("UICorner", espBtn).CornerRadius = UDim.new(0, 7)
+
+local menos5mBtn = Instance.new("TextButton")
+menos5mBtn.Size = UDim2.new(0.24, -4, 0, 24)
+menos5mBtn.Position = UDim2.new(0.46, 2, 0, 99)
+menos5mBtn.BackgroundColor3 = Color3.fromRGB(36, 39, 50)
+menos5mBtn.Text = "-5m"
+menos5mBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+menos5mBtn.Font = Enum.Font.GothamBold
+menos5mBtn.TextSize = 11
+menos5mBtn.Parent = dbPage
+Instance.new("UICorner", menos5mBtn).CornerRadius = UDim.new(0, 7)
+
+local resetBtn = Instance.new("TextButton")
+resetBtn.Size = UDim2.new(0.28, -2, 0, 24)
+resetBtn.Position = UDim2.new(0.70, 2, 0, 99)
+resetBtn.BackgroundColor3 = Color3.fromRGB(36, 39, 50)
+resetBtn.Text = "Reset"
+resetBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+resetBtn.Font = Enum.Font.GothamBold
+resetBtn.TextSize = 11
+resetBtn.Parent = dbPage
+Instance.new("UICorner", resetBtn).CornerRadius = UDim.new(0, 7)
+
+local estadoRadarLbl = criarRadarLabel("Estado: alerta de esfera ON", 127, false)
+local tpLoopBtn = criarBotao(dbPage, "TP Esfera Auto: OFF", 146, 28, Color3.fromRGB(145, 42, 46))
+tpLoopBtn.TextSize = 11
+
+-- ==========================================
+-- ABA 3: BOSSES
+-- ==========================================
+local function criarBotaoBoss(texto, xScale, xOffset, wScale, wOffset, yPos, bgCor)
+	local b = Instance.new("TextButton")
+	b.Size = UDim2.new(wScale, wOffset, 0, 28)
+	b.Position = UDim2.new(xScale, xOffset, 0, yPos)
+	b.BackgroundColor3 = bgCor or Color3.fromRGB(48, 54, 74)
+	b.Text = texto
+	b.TextColor3 = Color3.fromRGB(255, 255, 255)
+	b.Font = Enum.Font.GothamBold
+	b.TextSize = 10
+	b.Parent = bossPage
+	Instance.new("UICorner", b).CornerRadius = UDim.new(0, 7)
+	return b
+end
+
+local tpGokuBtn = criarBotaoBoss("TP GokuBoss", 0, 0, 0.5, -4, 0)
+local tpVegetaBtn = criarBotaoBoss("TP VegetaBoss", 0.5, 4, 0.5, -4, 0)
+local tpBrolyBtn = criarBotaoBoss("TP BrolyBoss", 0, 0, 0.5, -4, 32)
+local tpFriezaBtn = criarBotaoBoss("TP FriezaBoss", 0.5, 4, 0.5, -4, 32)
+
+local autoBossBtn = criarBotaoBoss("Auto Boss: OFF", 0, 0, 0.5, -4, 66, Color3.fromRGB(145, 42, 46))
+local autoAllBossesBtn = criarBotaoBoss("All Bosses: OFF", 0.5, 4, 0.5, -4, 66, Color3.fromRGB(145, 42, 46))
+
+local autoBigBangBtn = criarBotaoBoss("Auto Big Bang: OFF", 0, 0, 0.5, -4, 98, Color3.fromRGB(145, 42, 46))
+local autoKiBlastBtn = criarBotaoBoss("Auto Ki Blast: OFF", 0.5, 4, 0.5, -4, 98, Color3.fromRGB(145, 42, 46))
+
+local preBossBtn = criarBotaoBoss("Farm Pré-Boss (3s): OFF", 0, 0, 1, 0, 130, Color3.fromRGB(145, 42, 46))
+
+local bossStatusLbl = Instance.new("TextLabel")
+bossStatusLbl.Size = UDim2.new(1, 0, 0, 22)
+bossStatusLbl.Position = UDim2.fromOffset(0, 162)
+bossStatusLbl.BackgroundTransparency = 1
+bossStatusLbl.Text = "Estado: pronto"
+bossStatusLbl.TextColor3 = Color3.fromRGB(220, 225, 238)
+bossStatusLbl.Font = Enum.Font.Gotham
+bossStatusLbl.TextSize = 10
+bossStatusLbl.TextXAlignment = Enum.TextXAlignment.Left
+bossStatusLbl.Parent = bossPage
+
+local function selecionarAba(qual)
+	farmPage.Visible = (qual == "farm")
+	dbPage.Visible = (qual == "db")
+	bossPage.Visible = (qual == "boss")
+
+	farmTabBtn.BackgroundColor3 = (qual == "farm") and Color3.fromRGB(62, 68, 92) or Color3.fromRGB(32, 35, 46)
+	dbTabBtn.BackgroundColor3 = (qual == "db") and Color3.fromRGB(62, 68, 92) or Color3.fromRGB(32, 35, 46)
+	bossTabBtn.BackgroundColor3 = (qual == "boss") and Color3.fromRGB(62, 68, 92) or Color3.fromRGB(32, 35, 46)
+end
+
+selecionarAba("farm")
+
+farmTabBtn.MouseButton1Click:Connect(function() selecionarAba("farm") end)
+dbTabBtn.MouseButton1Click:Connect(function() selecionarAba("db") end)
+bossTabBtn.MouseButton1Click:Connect(function() selecionarAba("boss") end)
+
+-- Monitor de morte/respawn para segurar TP por 3s no Pré-Boss
+RunService.Heartbeat:Connect(function()
+	local char = LocalPlayer.Character
+	if char ~= ultimoCharacterVisto then
+		ultimoCharacterVisto = char
+		if estavaMortoAntes and preBossAtivo then
+			bloqueioTpPorMorteAte = os.clock() + TEMPO_PRE_BOSS_SEG
+		end
+		estavaMortoAntes = false
+	end
+
+	if char then
+		local hum = char:FindFirstChildOfClass("Humanoid")
+		if hum and hum.Health <= 0 then
+			estavaMortoAntes = true
+		end
+	end
+end)
+
+-- RGB só quando aberto
+RunService.RenderStepped:Connect(function(dt)
+	tempoServer += dt
+	if not mainFrame.Visible then return end
+	pcall(function()
+		local corRgb = Color3.fromHSV((tick() * 0.25) % 1, 0.9, 1)
+		rzLogoBtn.TextColor3 = corRgb
+		hubTitle.TextColor3 = corRgb
+		mainStroke.Color = corRgb
+	end)
+end)
+
+-- Clique no "Rz" abre/fecha
+local function fecharHub()
+	miniBtn.Position = mainFrame.Position
+	mainFrame.Visible = false
+	miniBtn.Visible = true
+	miniBtn.TextColor3 = VERDE_FECHADO
+	miniStroke.Color = VERDE_FECHADO
+end
+
+local function abrirHub()
+	mainFrame.Position = miniBtn.Position
+	miniBtn.Visible = false
+	mainFrame.Visible = true
+end
+
+rzLogoBtn.MouseButton1Click:Connect(fecharHub)
+miniBtn.MouseButton1Click:Connect(abrirHub)
+
+-- Eventos Bosses individuais
+tpGokuBtn.MouseButton1Click:Connect(function() tpParaBoss("GokuBoss", bossStatusLbl) end)
+tpVegetaBtn.MouseButton1Click:Connect(function() tpParaBoss("VegetaBoss", bossStatusLbl) end)
+tpBrolyBtn.MouseButton1Click:Connect(function() tpParaBoss("BrolyBoss", bossStatusLbl) end)
+tpFriezaBtn.MouseButton1Click:Connect(function() tpParaBoss("FriezaBoss", bossStatusLbl) end)
+
+-- Auto Farm Pré-Boss (3s farmando aura e tentando transformar após morrer)
+preBossBtn.MouseButton1Click:Connect(function()
+	preBossAtivo = not preBossAtivo
+	preBossToken += 1
+	local tk = preBossToken
+
+	if preBossAtivo then
+		preBossBtn.Text = "Farm Pré-Boss (3s): ON"
+		preBossBtn.BackgroundColor3 = Color3.fromRGB(42, 138, 72)
+
+		task.spawn(function()
+			while preBossAtivo and tk == preBossToken do
+				pcall(function()
+					local agora = os.clock()
+					if agora < bloqueioTpPorMorteAte then
+						local char = LocalPlayer.Character
+						if farmAura then farmAura:FireServer() end
+						if char then tentarGarantirSSJ2(char) end
+						local restante = math.max(0, bloqueioTpPorMorteAte - agora)
+						bossStatusLbl.Text = string.format("Estado: Pré-Boss farm aura %.1fs", restante)
+						bossStatusLbl.TextColor3 = Color3.fromRGB(255, 220, 75)
+					end
+				end)
+				task.wait(0.1)
+			end
+		end)
+	else
+		preBossBtn.Text = "Farm Pré-Boss (3s): OFF"
+		preBossBtn.BackgroundColor3 = Color3.fromRGB(145, 42, 46)
+	end
+end)
+
+-- Auto Boss
+autoBossBtn.MouseButton1Click:Connect(function()
+	autoBossAtivo = not autoBossAtivo
+	autoBossToken += 1
+	local tk = autoBossToken
+
+	if autoBossAtivo then
+		autoBossBtn.Text = "Auto Boss: ON"
+		autoBossBtn.BackgroundColor3 = Color3.fromRGB(42, 138, 72)
+
+		task.spawn(function()
+			local ultimoBigBang = 0
+			local ultimoKiBlast = 0
+			local ultimaSsj2 = 0
+
+			while autoBossAtivo and tk == autoBossToken do
+				pcall(function()
+					local agora = os.clock()
+					if preBossAtivo and agora < bloqueioTpPorMorteAte then
+						return
+					end
+
+					local char = LocalPlayer.Character
+					local hrp = char and char:FindFirstChild("HumanoidRootPart")
+					local hum = char and char:FindFirstChildOfClass("Humanoid")
+					local bossParte, bossNome = acharAlvoBossAtual()
+
+					if char and hrp and hum and hum.Health > 0 and bossParte then
+						posicionarAutoBoss(hrp, bossParte, agora)
+
+						if (agora - ultimaSsj2) >= 1.5 then
+							ultimaSsj2 = agora
+							tentarGarantirSSJ2(char)
+						end
+
+						if (agora - ultimoBigBang) >= COOLDOWN_BIGBANG then
+							ultimoBigBang = agora
+							dispararSkill(NOME_SKILL_BIGBANG, hrp, bossParte)
+						end
+
+						if (agora - ultimoKiBlast) >= COOLDOWN_KIBLAST then
+							ultimoKiBlast = agora
+							dispararSkill(NOME_SKILL_KIBLAST, hrp, bossParte)
+						end
+
+						bossStatusLbl.Text = "Estado: Auto Boss -> " .. tostring(bossNome)
+						bossStatusLbl.TextColor3 = Color3.fromRGB(120, 235, 155)
+					else
+						bossStatusLbl.Text = "Estado: aguardando boss..."
+						bossStatusLbl.TextColor3 = Color3.fromRGB(220, 225, 238)
+					end
+				end)
+				task.wait(0.1)
+			end
+		end)
+	else
+		autoBossBtn.Text = "Auto Boss: OFF"
+		autoBossBtn.BackgroundColor3 = Color3.fromRGB(145, 42, 46)
+	end
+end)
+
+-- Auto Farm All Bosses: GokuBoss -> VegetaBoss -> BrolyBoss -> FriezaBoss
+autoAllBossesBtn.MouseButton1Click:Connect(function()
+	autoAllBossesAtivo = not autoAllBossesAtivo
+	allBossesToken += 1
+	local tk = allBossesToken
+
+	if autoAllBossesAtivo then
+		autoAllBossesBtn.Text = "All Bosses: ON"
+		autoAllBossesBtn.BackgroundColor3 = Color3.fromRGB(42, 138, 72)
+
+		task.spawn(function()
+			local indice = 1
+			local ultimoBigBang = 0
+			local ultimoKiBlast = 0
+			local ultimaSsj2 = 0
+
+			while autoAllBossesAtivo and tk == allBossesToken do
+				pcall(function()
+					local agora = os.clock()
+					if preBossAtivo and agora < bloqueioTpPorMorteAte then
+						return
+					end
+
+					local char = LocalPlayer.Character
+					local hrp = char and char:FindFirstChild("HumanoidRootPart")
+					local hum = char and char:FindFirstChildOfClass("Humanoid")
+					if not (char and hrp and hum and hum.Health > 0) then
+						bossStatusLbl.Text = "Estado: aguardando personagem..."
+						return
+					end
+
+					local nomeAlvo = ORDEM_ALL_BOSSES[indice]
+					local _, bossParte = getBossModelEParte(nomeAlvo)
+
+					if bossParte then
+						posicionarAutoBoss(hrp, bossParte, agora)
+
+						if (agora - ultimaSsj2) >= 1.5 then
+							ultimaSsj2 = agora
+							tentarGarantirSSJ2(char)
+						end
+
+						if (agora - ultimoBigBang) >= COOLDOWN_BIGBANG then
+							ultimoBigBang = agora
+							dispararSkill(NOME_SKILL_BIGBANG, hrp, bossParte)
+						end
+
+						if (agora - ultimoKiBlast) >= COOLDOWN_KIBLAST then
+							ultimoKiBlast = agora
+							dispararSkill(NOME_SKILL_KIBLAST, hrp, bossParte)
+						end
+
+						bossStatusLbl.Text = string.format("Estado: [%d/4] %s", indice, nomeAlvo)
+						bossStatusLbl.TextColor3 = Color3.fromRGB(120, 235, 155)
+					else
+						-- Se o boss atual não está vivo/presente, avança para o próximo da ordem
+						indice += 1
+						if indice > #ORDEM_ALL_BOSSES then
+							indice = 1
+						end
+						bossStatusLbl.Text = "Estado: próximo -> " .. tostring(ORDEM_ALL_BOSSES[indice])
+						bossStatusLbl.TextColor3 = Color3.fromRGB(255, 220, 75)
+					end
+				end)
+				task.wait(0.1)
+			end
+		end)
+	else
+		autoAllBossesBtn.Text = "All Bosses: OFF"
+		autoAllBossesBtn.BackgroundColor3 = Color3.fromRGB(145, 42, 46)
+	end
+end)
+
+-- Auto Big Bang
+autoBigBangBtn.MouseButton1Click:Connect(function()
+	autoBigBangAtivo = not autoBigBangAtivo
+	bigBangToken += 1
+	local tk = bigBangToken
+
+	if autoBigBangAtivo then
+		autoBigBangBtn.Text = "Auto Big Bang: ON"
+		autoBigBangBtn.BackgroundColor3 = Color3.fromRGB(42, 138, 72)
+
+		task.spawn(function()
+			local ultimoDisparo = 0
+			local ultimaSsj2 = 0
+
+			while autoBigBangAtivo and tk == bigBangToken do
+				pcall(function()
+					local char = LocalPlayer.Character
+					local hrp = char and char:FindFirstChild("HumanoidRootPart")
+					local hum = char and char:FindFirstChildOfClass("Humanoid")
+					local bossParte, bossNome = acharAlvoBossAtual()
+
+					if char and hrp and hum and hum.Health > 0 and bossParte then
+						local agora = os.clock()
+						if (agora - ultimaSsj2) >= 1.5 then
+							ultimaSsj2 = agora
+							tentarGarantirSSJ2(char)
+						end
+
+						if (agora - ultimoDisparo) >= COOLDOWN_BIGBANG then
+							ultimoDisparo = agora
+							dispararSkill(NOME_SKILL_BIGBANG, hrp, bossParte)
+							bossStatusLbl.Text = "Estado: Big Bang -> " .. tostring(bossNome)
+							bossStatusLbl.TextColor3 = Color3.fromRGB(120, 235, 155)
+						end
+					end
+				end)
+				task.wait(0.12)
+			end
+		end)
+	else
+		autoBigBangBtn.Text = "Auto Big Bang: OFF"
+		autoBigBangBtn.BackgroundColor3 = Color3.fromRGB(145, 42, 46)
+	end
+end)
+
+-- Auto Ki Blast
+autoKiBlastBtn.MouseButton1Click:Connect(function()
+	autoKiBlastAtivo = not autoKiBlastAtivo
+	kiBlastToken += 1
+	local tk = kiBlastToken
+
+	if autoKiBlastAtivo then
+		autoKiBlastBtn.Text = "Auto Ki Blast: ON"
+		autoKiBlastBtn.BackgroundColor3 = Color3.fromRGB(42, 138, 72)
+
+		task.spawn(function()
+			local ultimoDisparo = 0
+
+			while autoKiBlastAtivo and tk == kiBlastToken do
+				pcall(function()
+					local char = LocalPlayer.Character
+					local hrp = char and char:FindFirstChild("HumanoidRootPart")
+					local hum = char and char:FindFirstChildOfClass("Humanoid")
+					local bossParte, bossNome = acharAlvoBossAtual()
+
+					if char and hrp and hum and hum.Health > 0 and bossParte then
+						local agora = os.clock()
+						if (agora - ultimoDisparo) >= COOLDOWN_KIBLAST then
+							ultimoDisparo = agora
+							dispararSkill(NOME_SKILL_KIBLAST, hrp, bossParte)
+							bossStatusLbl.Text = "Estado: Ki Blast -> " .. tostring(bossNome)
+							bossStatusLbl.TextColor3 = Color3.fromRGB(120, 235, 155)
+						end
+					end
+				end)
+				task.wait(0.08)
+			end
+		end)
+	else
+		autoKiBlastBtn.Text = "Auto Ki Blast: OFF"
+		autoKiBlastBtn.BackgroundColor3 = Color3.fromRGB(145, 42, 46)
+	end
+end)
+
+-- Eventos Radar / Dragon Ball
+menos5mBtn.MouseButton1Click:Connect(function()
+	offsetTimer += 300
+	notificarEsfera("Radar", "Timer adiantado em -5m")
+end)
+
+resetBtn.MouseButton1Click:Connect(function()
+	offsetTimer = -tempoServer
+	notificarEsfera("Radar", "Timer resetado")
+end)
+
+espBtn.MouseButton1Click:Connect(function()
+	espAtivo = not espAtivo
+	if espAtivo then
+		espBtn.Text = "ESP: ON"
+		espBtn.BackgroundColor3 = Color3.fromRGB(42, 138, 72)
+		atualizarEsp(buscarEsferas())
+	else
+		espBtn.Text = "ESP: OFF"
+		espBtn.BackgroundColor3 = Color3.fromRGB(145, 42, 46)
+		limparEsp()
+	end
+end)
+
+tpProximaBtn.MouseButton1Click:Connect(function()
+	local ok, nome = tpParaEsferaMaisProxima()
+	if ok then
+		estadoRadarLbl.Text = "Estado: TP -> " .. nome
+	else
+		estadoRadarLbl.Text = "Estado: nenhuma esfera no mapa"
+	end
+end)
+
+task.spawn(function()
+	while alertaEsferaAtivo do
+		pcall(function()
+			local tempoEfetivo = math.max(0, tempoServer + offsetTimer)
+			local restante = CICLO_ESFERA_SEG - (tempoEfetivo % CICLO_ESFERA_SEG)
+			proxEsferaLbl.Text = "Próxima esfera: " .. formatarMMSS(restante)
+			tempoServerLbl.Text = "Tempo no server: " .. formatarMMSS(tempoServer)
+
+			local atuais = buscarEsferas()
+			detectadasLbl.Text = string.format("Detectadas: %d / 7", math.min(7, #atuais))
+
+			local hrp = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+			local maisPertoNome = "nenhuma"
+			local menorDist = math.huge
+
+			local mapaAtual = {}
+			for _, item in ipairs(atuais) do
+				if hrp then
+					local d = (hrp.Position - item.pos).Magnitude
+					if d < menorDist then
+						menorDist = d
+						maisPertoNome = string.format("%s (%.0fm)", item.nome, d)
+					end
+				elseif maisPertoNome == "nenhuma" then
+					maisPertoNome = item.nome
+				end
+
+				local chave = item.nome .. "_" .. tostring(math.floor(item.pos.X)) .. "_" .. tostring(math.floor(item.pos.Z))
+				mapaAtual[chave] = true
+				if not esferasConhecidas[chave] then
+					esferasConhecidas[chave] = true
+					notificarEsfera("Esfera encontrada!", "Detectada: " .. item.nome)
+					estadoRadarLbl.Text = "Estado: esfera " .. item.nome .. "!"
+					estadoRadarLbl.TextColor3 = Color3.fromRGB(255, 220, 75)
+				end
+			end
+
+			for chave in pairs(esferasConhecidas) do
+				if not mapaAtual[chave] then
+					esferasConhecidas[chave] = nil
+				end
+			end
+
+			maisProximaLbl.Text = "Mais próxima: " .. maisPertoNome
+			if #atuais == 0 and not tpEsferaAtivo then
+				estadoRadarLbl.Text = "Estado: nenhuma esfera no mapa"
+				estadoRadarLbl.TextColor3 = Color3.fromRGB(230, 235, 245)
+			end
+
+			atualizarEsp(atuais)
+		end)
+		task.wait(0.8)
+	end
+end)
+
+-- Auto Farm
+farmBtn.MouseButton1Click:Connect(function()
+	farmAtivo = not farmAtivo
+	farmToken += 1
+	local tk = farmToken
+
+	if farmAtivo then
+		farmBtn.Text = "Auto Farm: ON"
+		farmBtn.BackgroundColor3 = Color3.fromRGB(42, 138, 72)
+
+		task.spawn(function()
+			local modo = (num(energyVal) >= 1) and "aura" or "energy"
+			while farmAtivo and tk == farmToken do
+				pcall(function()
+					local e = num(energyVal)
+					local mx = num(maxEnergyVal)
+					if modo == "aura" then
+						if e <= 0 then
+							modo = "energy"
+						elseif farmAura then
+							farmAura:FireServer()
+						end
+					else
+						if mx > 0 and e >= mx then
+							modo = "aura"
+						elseif farmEnergy then
+							farmEnergy:FireServer()
+						end
+					end
+				end)
+				task.wait(0.1)
+			end
+		end)
+	else
+		farmBtn.Text = "Auto Farm: OFF"
+		farmBtn.BackgroundColor3 = Color3.fromRGB(145, 42, 46)
+	end
+end)
+
+-- Auto Rebirth
+rebirthBtn.MouseButton1Click:Connect(function()
+	rebirthAtivo = not rebirthAtivo
+	rebirthToken += 1
+	local tk = rebirthToken
+
+	if rebirthAtivo then
+		rebirthBtn.Text = "Auto Rebirth: ON"
+		rebirthBtn.BackgroundColor3 = Color3.fromRGB(42, 138, 72)
+
+		task.spawn(function()
+			while rebirthAtivo and tk == rebirthToken do
+				pcall(function()
+					local cost = num(rebirthCostVal)
+					if cost > 0 and num(auraVal) >= cost and rebirthRemote then
+						rebirthRemote:FireServer()
+						task.wait(0.5)
+					end
+				end)
+				task.wait(0.1)
+			end
+		end)
+	else
+		rebirthBtn.Text = "Auto Rebirth: OFF"
+		rebirthBtn.BackgroundColor3 = Color3.fromRGB(145, 42, 46)
+	end
+end)
+
+-- TP Esfera Auto
+tpLoopBtn.MouseButton1Click:Connect(function()
+	tpEsferaAtivo = not tpEsferaAtivo
+	esferaToken += 1
+	local tk = esferaToken
+
+	if tpEsferaAtivo then
+		tpLoopBtn.Text = "TP Esfera Auto: ON"
+		tpLoopBtn.BackgroundColor3 = Color3.fromRGB(42, 138, 72)
+
+		task.spawn(function()
+			while tpEsferaAtivo and tk == esferaToken do
+				pcall(function()
+					local ok, nome = tpParaEsferaMaisProxima()
+					if ok then
+						estadoRadarLbl.Text = "Estado: indo -> " .. nome
+					end
+				end)
+				task.wait(0.35)
+			end
+		end)
+	else
+		tpLoopBtn.Text = "TP Esfera Auto: OFF"
+		tpLoopBtn.BackgroundColor3 = Color3.fromRGB(145, 42, 46)
+	end
+end)
