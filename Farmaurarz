@@ -1,0 +1,343 @@
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local Workspace = game:GetService("Workspace")
+local RunService = game:GetService("RunService")
+local CoreGui = game:GetService("CoreGui")
+local StarterGui = game:GetService("StarterGui")
+
+local LocalPlayer = Players.LocalPlayer
+local playerGui = LocalPlayer:WaitForChild("PlayerGui")
+
+local GUI_NAME = "RzSnowFarmGui"
+local ILHA_ALVO_NOME = "Ilha de tempestade de neve"
+-- Se quiser travar na coordenada exata da ilha, coloque aqui:
+-- local ILHA_ALVO_POS = Vector3.new(0, 0, 0)
+local ILHA_ALVO_POS = nil
+
+local farmAtivo = false
+local farmIslandAtivo = false
+local rebirthAtivo = false
+local farmToken = 0
+local rebirthToken = 0
+
+local function findValue(name)
+	for _, v in ipairs(LocalPlayer:GetDescendants()) do
+		if v.Name == name and v:IsA("ValueBase") then
+			return v
+		end
+	end
+	return nil
+end
+
+local energyVal = findValue("Energy")
+local maxEnergyVal = findValue("MaxEnergy")
+local auraVal = findValue("Aura")
+local rebirthCostVal = findValue("NextRebirthCost")
+
+local function num(v)
+	return v and tonumber(v.Value) or 0
+end
+
+local systemFolder = ReplicatedStorage:WaitForChild("System", 5)
+local farmEnergy = systemFolder and systemFolder:FindFirstChild("FarmEnergy")
+local farmAura = systemFolder and systemFolder:FindFirstChild("FarmAura")
+local rebirthRemote = systemFolder and systemFolder:FindFirstChild("Rebirth")
+
+pcall(function()
+	local old1 = playerGui:FindFirstChild(GUI_NAME)
+	if old1 then old1:Destroy() end
+	local old2 = CoreGui:FindFirstChild(GUI_NAME)
+	if old2 then old2:Destroy() end
+end)
+
+local function notificar(titulo, texto)
+	pcall(function()
+		StarterGui:SetCore("SendNotification", {
+			Title = titulo,
+			Text = texto,
+			Duration = 4
+		})
+	end)
+end
+
+local function obterCFrameIlhaNeve()
+	if typeof(ILHA_ALVO_POS) == "Vector3" then
+		return CFrame.new(ILHA_ALVO_POS + Vector3.new(0, 3.5, 0))
+	end
+
+	local zFolder = Workspace:FindFirstChild("Zones")
+	local alvoLower = string.lower(ILHA_ALVO_NOME)
+
+	if zFolder then
+		for _, child in ipairs(zFolder:GetChildren()) do
+			local n = string.lower(child.Name)
+			if n == alvoLower or string.find(n, "tempestade", 1, true) or string.find(n, "neve", 1, true) or string.find(n, "snow", 1, true) then
+				if child:IsA("Model") then
+					local cf = child:GetBoundingBox()
+					return cf + Vector3.new(0, 4, 0)
+				elseif child:IsA("BasePart") then
+					return child.CFrame + Vector3.new(0, 4, 0)
+				else
+					local pt = child:FindFirstChildWhichIsA("BasePart", true)
+					if pt then
+						return pt.CFrame + Vector3.new(0, 4, 0)
+					end
+				end
+			end
+		end
+	end
+
+	for _, desc in ipairs(Workspace:GetDescendants()) do
+		if (desc:IsA("Model") or desc:IsA("BasePart")) and string.find(string.lower(desc.Name), "tempestade", 1, true) then
+			if desc:IsA("Model") then
+				return desc:GetBoundingBox() + Vector3.new(0, 4, 0)
+			else
+				return desc.CFrame + Vector3.new(0, 4, 0)
+			end
+		end
+	end
+
+	return nil
+end
+
+-- ==========================================
+-- NOVO GUI (ESTILO LIMPO + LOGO "Rz" RGB)
+-- ==========================================
+local screenGui = Instance.new("ScreenGui")
+screenGui.Name = GUI_NAME
+screenGui.ResetOnSpawn = false
+screenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+screenGui.Parent = playerGui
+
+local mainFrame = Instance.new("Frame")
+mainFrame.Size = UDim2.fromOffset(248, 206)
+mainFrame.Position = UDim2.fromScale(0.03, 0.22)
+mainFrame.BackgroundColor3 = Color3.fromRGB(16, 17, 22)
+mainFrame.BorderSizePixel = 0
+mainFrame.Active = true
+mainFrame.Draggable = true
+mainFrame.Parent = screenGui
+Instance.new("UICorner", mainFrame).CornerRadius = UDim.new(0, 12)
+
+local mainStroke = Instance.new("UIStroke", mainFrame)
+mainStroke.Thickness = 2
+
+local headerBar = Instance.new("Frame")
+headerBar.Size = UDim2.new(1, 0, 0, 34)
+headerBar.BackgroundColor3 = Color3.fromRGB(24, 26, 34)
+headerBar.BorderSizePixel = 0
+headerBar.Parent = mainFrame
+Instance.new("UICorner", headerBar).CornerRadius = UDim.new(0, 12)
+
+local rzLogo = Instance.new("TextLabel")
+rzLogo.Size = UDim2.fromOffset(34, 28)
+rzLogo.Position = UDim2.fromOffset(10, 3)
+rzLogo.BackgroundTransparency = 1
+rzLogo.Text = "Rz"
+rzLogo.Font = Enum.Font.GothamBlack
+rzLogo.TextSize = 20
+rzLogo.TextXAlignment = Enum.TextXAlignment.Left
+rzLogo.Parent = headerBar
+
+local hubLabel = Instance.new("TextLabel")
+hubLabel.Size = UDim2.new(1, -80, 0, 28)
+hubLabel.Position = UDim2.fromOffset(44, 3)
+hubLabel.BackgroundTransparency = 1
+hubLabel.Text = "HUB"
+hubLabel.TextColor3 = Color3.fromRGB(235, 240, 250)
+hubLabel.Font = Enum.Font.GothamBold
+hubLabel.TextSize = 13
+hubLabel.TextXAlignment = Enum.TextXAlignment.Left
+hubLabel.Parent = headerBar
+
+local minBtn = Instance.new("TextButton")
+minBtn.Size = UDim2.fromOffset(26, 24)
+minBtn.Position = UDim2.new(1, -34, 0, 5)
+minBtn.BackgroundColor3 = Color3.fromRGB(38, 41, 54)
+minBtn.Text = "-"
+minBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+minBtn.Font = Enum.Font.GothamBold
+minBtn.TextSize = 16
+minBtn.Parent = headerBar
+Instance.new("UICorner", minBtn).CornerRadius = UDim.new(0, 7)
+
+local miniBtn = Instance.new("TextButton")
+miniBtn.Size = UDim2.fromOffset(50, 50)
+miniBtn.Position = mainFrame.Position
+miniBtn.BackgroundColor3 = Color3.fromRGB(16, 17, 22)
+miniBtn.Text = "Rz"
+miniBtn.Font = Enum.Font.GothamBlack
+miniBtn.TextSize = 21
+miniBtn.Visible = false
+miniBtn.Active = true
+miniBtn.Draggable = true
+miniBtn.Parent = screenGui
+Instance.new("UICorner", miniBtn).CornerRadius = UDim.new(0, 14)
+
+local miniStroke = Instance.new("UIStroke", miniBtn)
+miniStroke.Thickness = 2
+
+local function criarBotaoAcao(texto, yPos)
+	local btn = Instance.new("TextButton")
+	btn.Size = UDim2.new(1, -20, 0, 36)
+	btn.Position = UDim2.fromOffset(10, yPos)
+	btn.BackgroundColor3 = Color3.fromRGB(145, 42, 46)
+	btn.Text = texto
+	btn.TextColor3 = Color3.fromRGB(255, 255, 255)
+	btn.Font = Enum.Font.GothamBold
+	btn.TextSize = 12
+	btn.Parent = mainFrame
+	Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 8)
+	return btn
+end
+
+local farmBtn = criarBotaoAcao("Auto Farm: OFF", 44)
+local farmIslandBtn = criarBotaoAcao("Auto Farm + Island: OFF", 86)
+local rebirthBtn = criarBotaoAcao("Auto Rebirth: OFF", 128)
+
+local statusBar = Instance.new("TextLabel")
+statusBar.Size = UDim2.new(1, -20, 0, 26)
+statusBar.Position = UDim2.fromOffset(10, 172)
+statusBar.BackgroundColor3 = Color3.fromRGB(24, 26, 34)
+statusBar.Text = "Ilha: Ilha de tempestade de neve"
+statusBar.TextColor3 = Color3.fromRGB(175, 190, 215)
+statusBar.Font = Enum.Font.Gotham
+statusBar.TextSize = 11
+statusBar.Parent = mainFrame
+Instance.new("UICorner", statusBar).CornerRadius = UDim.new(0, 7)
+
+RunService.RenderStepped:Connect(function()
+	pcall(function()
+		local cor = Color3.fromHSV((tick() * 0.25) % 1, 0.9, 1)
+		rzLogo.TextColor3 = cor
+		miniBtn.TextColor3 = cor
+		mainStroke.Color = cor
+		miniStroke.Color = cor
+	end)
+end)
+
+-- ==========================================
+-- MESMOS COMANDOS (FARM, ISLAND NEVE, REBIRTH)
+-- ==========================================
+minBtn.MouseButton1Click:Connect(function()
+	miniBtn.Position = mainFrame.Position
+	mainFrame.Visible = false
+	miniBtn.Visible = true
+end)
+
+miniBtn.MouseButton1Click:Connect(function()
+	mainFrame.Position = miniBtn.Position
+	miniBtn.Visible = false
+	mainFrame.Visible = true
+end)
+
+local function iniciarLoopFarm()
+	farmToken += 1
+	local tk = farmToken
+
+	task.spawn(function()
+		local modo = (num(energyVal) >= 1) and "aura" or "energy"
+		while (farmAtivo or farmIslandAtivo) and tk == farmToken do
+			pcall(function()
+				local e = num(energyVal)
+				local mx = num(maxEnergyVal)
+				if modo == "aura" then
+					if e <= 0 then
+						modo = "energy"
+					elseif farmAura then
+						farmAura:FireServer()
+					end
+				else
+					if mx > 0 and e >= mx then
+						modo = "aura"
+					elseif farmEnergy then
+						farmEnergy:FireServer()
+					end
+				end
+			end)
+			task.wait(0.1)
+		end
+	end)
+
+	if farmIslandAtivo then
+		task.spawn(function()
+			while farmIslandAtivo and tk == farmToken do
+				pcall(function()
+					local hrp = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+					local cf = obterCFrameIlhaNeve()
+					if hrp and cf then
+						if (hrp.Position - cf.Position).Magnitude > 15 then
+							hrp.CFrame = cf
+						end
+						statusBar.Text = "Ilha: Ilha de tempestade de neve (OK)"
+					else
+						statusBar.Text = "Ilha: defina ILHA_ALVO_POS se não achar"
+					end
+				end)
+				task.wait(2)
+			end
+		end)
+	end
+end
+
+farmBtn.MouseButton1Click:Connect(function()
+	farmAtivo = not farmAtivo
+	if farmAtivo then
+		farmBtn.Text = "Auto Farm: ON"
+		farmBtn.BackgroundColor3 = Color3.fromRGB(42, 138, 72)
+		statusBar.Text = "Auto Farm ativo"
+		notificar("Rz HUB", "Auto Farm ativado")
+	else
+		farmBtn.Text = "Auto Farm: OFF"
+		farmBtn.BackgroundColor3 = Color3.fromRGB(145, 42, 46)
+		if not farmIslandAtivo then
+			statusBar.Text = "Ilha: Ilha de tempestade de neve"
+		end
+	end
+	iniciarLoopFarm()
+end)
+
+farmIslandBtn.MouseButton1Click:Connect(function()
+	farmIslandAtivo = not farmIslandAtivo
+	if farmIslandAtivo then
+		farmIslandBtn.Text = "Auto Farm + Island: ON"
+		farmIslandBtn.BackgroundColor3 = Color3.fromRGB(42, 138, 72)
+		statusBar.Text = "Indo -> Ilha de tempestade de neve..."
+		notificar("Rz HUB", "Auto Farm + Island (Ilha de tempestade de neve)")
+	else
+		farmIslandBtn.Text = "Auto Farm + Island: OFF"
+		farmIslandBtn.BackgroundColor3 = Color3.fromRGB(145, 42, 46)
+		statusBar.Text = "Ilha: Ilha de tempestade de neve"
+	end
+	iniciarLoopFarm()
+end)
+
+rebirthBtn.MouseButton1Click:Connect(function()
+	rebirthAtivo = not rebirthAtivo
+	rebirthToken += 1
+	local tk = rebirthToken
+
+	if rebirthAtivo then
+		rebirthBtn.Text = "Auto Rebirth: ON"
+		rebirthBtn.BackgroundColor3 = Color3.fromRGB(42, 138, 72)
+		statusBar.Text = "Auto Rebirth ativo"
+		notificar("Rz HUB", "Auto Rebirth ativado")
+
+		task.spawn(function()
+			while rebirthAtivo and tk == rebirthToken do
+				pcall(function()
+					local cost = num(rebirthCostVal)
+					if cost > 0 and num(auraVal) >= cost and rebirthRemote then
+						rebirthRemote:FireServer()
+						task.wait(0.5)
+					end
+				end)
+				task.wait(0.1)
+			end
+		end)
+	else
+		rebirthBtn.Text = "Auto Rebirth: OFF"
+		rebirthBtn.BackgroundColor3 = Color3.fromRGB(145, 42, 46)
+		statusBar.Text = "Ilha: Ilha de tempestade de neve"
+	end
+end)
